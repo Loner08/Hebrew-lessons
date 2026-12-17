@@ -1,8 +1,7 @@
 (() => {
   'use strict';
 
-  const ROUND_LENGTH = 10;
-  const MARATHON_BEST_KEY = 'hebrew.marathon.best';
+  const MARATHON_BEST_PREFIX = 'hebrew.marathon.best.';
 
   const LETTERS = [
     { id: 'alef', glyph: 'א', nameRu: 'алеф', translit: 'alef' },
@@ -181,7 +180,7 @@
             <span class="mode-icon mode-icon--question" aria-hidden="true">?</span>
             <span class="mode-info">
               <span class="mode-title">Марафон</span>
-              <span class="mode-desc">Проверка знаний в случайных вопросах</span>
+              <span class="mode-desc">10 вопросов или все 108</span>
             </span>
             <span class="mode-arrow" aria-hidden="true">${ICONS.arrowRight}</span>
           </a>
@@ -757,33 +756,46 @@
 
   /* Marathon */
 
-  function buildMarathonQuestions() {
-    const types = shuffle([
-      'letterToName', 'letterToName', 'letterToName', 'letterToName',
-      'nameToLetter', 'nameToLetter', 'nameToLetter',
-      'flashcard', 'flashcard', 'flashcard'
+  function makeMarathonQuestion(letter, script, type) {
+    const distractors = shuffle(LETTERS.filter((item) => item.id !== letter.id)).slice(0, 3);
+    return {
+      type,
+      letter,
+      script,
+      options: shuffle([letter, ...distractors]),
+      answerId: letter.id
+    };
+  }
+
+  function buildMarathonQuestions(roundMode) {
+    if (roundMode === 'all') {
+      const allQuestions = [];
+      LETTERS.forEach((letter) => {
+        ['print', 'cursive'].forEach((script) => {
+          ['letterToName', 'nameToLetter'].forEach((type) => {
+            allQuestions.push(makeMarathonQuestion(letter, script, type));
+          });
+        });
+      });
+      return shuffle(allQuestions);
+    }
+
+    const letters = shuffle(LETTERS).slice(0, 10);
+    const combos = shuffle([
+      { script: 'print', type: 'letterToName' },
+      { script: 'print', type: 'letterToName' },
+      { script: 'print', type: 'letterToName' },
+      { script: 'cursive', type: 'letterToName' },
+      { script: 'cursive', type: 'letterToName' },
+      { script: 'print', type: 'nameToLetter' },
+      { script: 'print', type: 'nameToLetter' },
+      { script: 'cursive', type: 'nameToLetter' },
+      { script: 'cursive', type: 'nameToLetter' },
+      { script: 'cursive', type: 'nameToLetter' }
     ]);
-    const pool = shuffle(LETTERS);
-    return types.map((type, index) => {
-      const letter = pool[index];
-      const script = Math.random() < 0.5 ? 'print' : 'cursive';
-      if (type === 'flashcard') {
-        return {
-          type,
-          letter,
-          script,
-          direction: Math.random() < 0.5 ? 'letter' : 'name'
-        };
-      }
-      const distractors = shuffle(LETTERS.filter((item) => item.id !== letter.id)).slice(0, 3);
-      return {
-        type,
-        letter,
-        script,
-        options: shuffle([letter, ...distractors]),
-        answerId: letter.id
-      };
-    });
+    return shuffle(combos.map((combo, index) => (
+      makeMarathonQuestion(letters[index], combo.script, combo.type)
+    )));
   }
 
   function renderMarathon() {
@@ -791,14 +803,57 @@
     viewEl.innerHTML = '<section class="marathon-view" id="marathonRoot"></section>';
     const root = viewEl.querySelector('#marathonRoot');
 
+    let roundMode = 'quick';
     let questions = [];
+    let roundLength = 10;
     let questionIndex = 0;
     let correctCount = 0;
     let mistakes = [];
     let lockedUntil = 0;
 
-    function startRound() {
-      questions = buildMarathonQuestions();
+    function getBest(total) {
+      return Number(storageGet(`${MARATHON_BEST_PREFIX}${total}`, '0')) || 0;
+    }
+
+    function renderStart() {
+      const best10 = getBest(10);
+      const best108 = getBest(108);
+      root.innerHTML = `
+        <div class="quiz-start">
+          <div class="quiz-start-head">
+            <span class="prompt-tag">Проверка знаний</span>
+            <h2>Выберите длину раунда</h2>
+            <p class="lead">В каждом вопросе четыре варианта ответа. Буквы проверяются в печатном и прописном виде в обе стороны.</p>
+          </div>
+          <div class="round-options">
+            <button class="round-card" id="startQuick" type="button">
+              <span class="round-main">
+                <span class="round-title">10 вопросов</span>
+                <span class="round-desc">Быстрая проверка</span>
+                ${best10 > 0 ? `<span class="round-best">Лучший результат: ${best10} из 10</span>` : ''}
+              </span>
+              <span class="mode-arrow" aria-hidden="true">${ICONS.arrowRight}</span>
+            </button>
+            <button class="round-card" id="startAll" type="button">
+              <span class="round-main">
+                <span class="round-title">Все 108</span>
+                <span class="round-desc">27 букв · 2 шрифта · 2 направления</span>
+                ${best108 > 0 ? `<span class="round-best">Лучший результат: ${best108} из 108</span>` : ''}
+              </span>
+              <span class="mode-arrow" aria-hidden="true">${ICONS.arrowRight}</span>
+            </button>
+          </div>
+          <p class="round-note">108 вопросов = каждая из 27 букв в печатном и прописном виде, а также «буква → название» и «название → буква».</p>
+        </div>
+      `;
+      root.querySelector('#startQuick').addEventListener('click', () => startRound('quick'));
+      root.querySelector('#startAll').addEventListener('click', () => startRound('all'));
+    }
+
+    function startRound(mode) {
+      roundMode = mode;
+      questions = buildMarathonQuestions(mode);
+      roundLength = questions.length;
       questionIndex = 0;
       correctCount = 0;
       mistakes = [];
@@ -813,12 +868,11 @@
         return;
       }
 
-      const progressWidth = ((questionIndex + 1) / ROUND_LENGTH) * 100;
+      const progressWidth = ((questionIndex + 1) / roundLength) * 100;
       const scriptLabel = `${SCRIPT[question.script].adjective} буква`;
-      let bodyHtml = '';
-
-      if (question.type === 'letterToName') {
-        bodyHtml = `
+      const isLetterToName = question.type === 'letterToName';
+      const bodyHtml = isLetterToName
+        ? `
           <div class="quiz-prompt">
             <span class="prompt-tag">${scriptLabel}</span>
             <div class="quiz-letter script-${question.script}" lang="he" dir="rtl">${question.letter.glyph}</div>
@@ -832,9 +886,8 @@
               </button>
             `).join('')}
           </div>
-        `;
-      } else if (question.type === 'nameToLetter') {
-        bodyHtml = `
+        `
+        : `
           <div class="quiz-prompt">
             <span class="prompt-tag">Название буквы</span>
             <div class="quiz-name">${question.letter.nameRu}</div>
@@ -848,37 +901,11 @@
           </div>
           <p class="script-note">Буквы показаны ${question.script === 'print' ? 'печатным' : 'прописным'} шрифтом</p>
         `;
-      } else {
-        const frontIsLetter = question.direction === 'letter';
-        const frontTag = frontIsLetter ? scriptLabel : 'Название буквы';
-        const frontHtml = frontIsLetter
-          ? `<div class="quiz-letter script-${question.script}" lang="he" dir="rtl">${question.letter.glyph}</div><h2 class="quiz-question">Назовите букву</h2>`
-          : `<div class="quiz-name">${question.letter.nameRu}</div><div class="quiz-translit">${question.letter.translit}</div><h2 class="quiz-question">Вспомните, как она выглядит</h2>`;
-        bodyHtml = `
-          <div class="quiz-prompt">
-            <span class="prompt-tag">${frontTag}</span>
-            ${frontHtml}
-          </div>
-          <div class="flash-answer" id="flashAnswer" hidden>
-            <div class="flash-answer-letters">
-              <span class="answer-letter script-print" lang="he" dir="rtl">${question.letter.glyph}</span>
-              <span class="answer-letter script-cursive" lang="he" dir="rtl">${question.letter.glyph}</span>
-            </div>
-            <div class="flash-answer-names">
-              <strong>${question.letter.nameRu}</strong>
-              <span>${question.letter.translit}</span>
-            </div>
-          </div>
-          <div class="flash-actions" id="flashActions">
-            <button class="btn btn--primary btn--wide" id="revealBtn" type="button">Показать ответ</button>
-          </div>
-        `;
-      }
 
       root.innerHTML = `
         <div class="quiz-top">
           <div class="quiz-meta">
-            <span>Вопрос ${questionIndex + 1} из ${ROUND_LENGTH}</span>
+            <span>Вопрос ${questionIndex + 1} из ${roundLength}</span>
             <span id="qScore">Верно: ${correctCount}</span>
           </div>
           <div class="progress" aria-hidden="true"><span style="width: ${progressWidth}%"></span></div>
@@ -892,59 +919,32 @@
       lockedUntil = Date.now() + 280;
 
       const optionsEl = root.querySelector('#mcOptions');
-      if (optionsEl) {
-        optionsEl.addEventListener('click', (event) => {
-          const button = event.target.closest('.option');
-          if (!button || button.disabled || Date.now() < lockedUntil) return;
-          lockedUntil = Date.now() + 280;
-          const isCorrect = button.dataset.id === question.answerId;
-          optionsEl.querySelectorAll('.option').forEach((option) => {
-            option.disabled = true;
-            if (option.dataset.id === question.answerId) option.classList.add('is-correct');
-          });
-          if (isCorrect) {
-            correctCount += 1;
-          } else {
-            button.classList.add('is-wrong');
-            mistakes.push(question.letter);
-            vibrate(35);
-          }
-          root.querySelector('#qScore').textContent = `Верно: ${correctCount}`;
-          showFeedback(isCorrect, question);
+      optionsEl.addEventListener('click', (event) => {
+        const button = event.target.closest('.option');
+        if (!button || button.disabled || Date.now() < lockedUntil) return;
+        lockedUntil = Date.now() + 280;
+        const isCorrect = button.dataset.id === question.answerId;
+        optionsEl.querySelectorAll('.option').forEach((option) => {
+          option.disabled = true;
+          if (option.dataset.id === question.answerId) option.classList.add('is-correct');
         });
-      }
-
-      const revealBtn = root.querySelector('#revealBtn');
-      if (revealBtn) {
-        revealBtn.addEventListener('click', () => {
-          if (Date.now() < lockedUntil) return;
-          lockedUntil = Date.now() + 280;
-          root.querySelector('#flashAnswer').hidden = false;
-          revealBtn.hidden = true;
-          const actions = root.querySelector('#flashActions');
-          actions.innerHTML = `
-            <button class="btn btn--danger-soft btn--wide" id="dontKnowBtn" type="button">Не знаю</button>
-            <button class="btn btn--primary btn--wide" id="knowBtn" type="button">Знаю</button>
-          `;
-          root.querySelector('#dontKnowBtn').addEventListener('click', () => {
-            if (Date.now() < lockedUntil) return;
-            finishFlash(false, question);
-          });
-          root.querySelector('#knowBtn').addEventListener('click', () => {
-            if (Date.now() < lockedUntil) return;
-            finishFlash(true, question);
-          });
-          actions.scrollIntoView({ block: 'nearest' });
-          root.querySelector('#knowBtn').focus({ preventScroll: true });
-        });
-      }
+        if (isCorrect) {
+          correctCount += 1;
+        } else {
+          button.classList.add('is-wrong');
+          mistakes.push(question.letter);
+          vibrate(35);
+        }
+        root.querySelector('#qScore').textContent = `Верно: ${correctCount}`;
+        showFeedback(isCorrect, question);
+      });
     }
 
     function showFeedback(isCorrect, question) {
       const feedback = root.querySelector('#quizFeedback');
       feedback.className = `quiz-feedback ${isCorrect ? 'is-correct' : 'is-wrong'}`;
       feedback.hidden = false;
-      const isLast = questionIndex === ROUND_LENGTH - 1;
+      const isLast = questionIndex === roundLength - 1;
       feedback.innerHTML = `
         <span class="feedback-text">${isCorrect ? 'Верно!' : `Правильно: <strong>${question.letter.nameRu}</strong> · ${question.letter.translit}`}</span>
         <button class="btn btn--primary" id="nextQBtn" type="button">${isLast ? 'Результаты' : 'Далее'}</button>
@@ -952,7 +952,7 @@
       const nextBtn = feedback.querySelector('#nextQBtn');
       nextBtn.addEventListener('click', () => {
         questionIndex += 1;
-        if (questionIndex >= ROUND_LENGTH) {
+        if (questionIndex >= roundLength) {
           renderResults();
         } else {
           renderQuestion();
@@ -962,33 +962,19 @@
       nextBtn.focus({ preventScroll: true });
     }
 
-    function finishFlash(knows, question) {
-      if (knows) {
-        correctCount += 1;
-      } else {
-        mistakes.push(question.letter);
-        vibrate(20);
-      }
-      questionIndex += 1;
-      if (questionIndex >= ROUND_LENGTH) {
-        renderResults();
-      } else {
-        renderQuestion();
-      }
-    }
-
     function renderResults() {
-      const percent = Math.round((correctCount / ROUND_LENGTH) * 100);
+      const percent = Math.round((correctCount / roundLength) * 100);
       let title = 'Стоит повторить';
       if (percent >= 90) title = 'Отличный результат!';
       else if (percent >= 70) title = 'Хорошо получилось!';
       else if (percent >= 50) title = 'Есть прогресс';
 
-      let best = Number(storageGet(MARATHON_BEST_KEY, '0')) || 0;
+      const bestKey = `${MARATHON_BEST_PREFIX}${roundLength}`;
+      let best = Number(storageGet(bestKey, '0')) || 0;
       const isNewBest = correctCount > best;
       if (isNewBest) {
         best = correctCount;
-        storageSet(MARATHON_BEST_KEY, String(best));
+        storageSet(bestKey, String(best));
       }
 
       const uniqueMistakes = Array.from(new Map(mistakes.map((letter) => [letter.id, letter])).values());
@@ -1013,21 +999,23 @@
         <div class="result-card result-card--inline">
           <span class="result-badge">${isNewBest ? 'Новый рекорд' : 'Марафон завершён'}</span>
           <h2>${title}</h2>
-          <div class="score-big"><span class="score-number">${correctCount}</span><span class="score-total">из ${ROUND_LENGTH}</span></div>
+          <div class="score-big"><span class="score-number">${correctCount}</span><span class="score-total">из ${roundLength}</span></div>
           <p class="result-sub">${percent}% правильных ответов</p>
-          <p class="best-line">Лучший результат: <strong>${best} из ${ROUND_LENGTH}</strong></p>
+          <p class="best-line">Лучший результат: <strong>${best} из ${roundLength}</strong></p>
           ${reviewHtml}
           <div class="result-actions">
             <button class="btn btn--primary" id="marathonAgain" type="button">Ещё раз</button>
+            <button class="btn btn--secondary" id="marathonLength" type="button">Другая длина</button>
             <a class="btn btn--ghost" href="#/home">На главную</a>
           </div>
         </div>
       `;
 
-      root.querySelector('#marathonAgain').addEventListener('click', startRound);
+      root.querySelector('#marathonAgain').addEventListener('click', () => startRound(roundMode));
+      root.querySelector('#marathonLength').addEventListener('click', renderStart);
     }
 
-    startRound();
+    renderStart();
   }
 
   /* Routing */
